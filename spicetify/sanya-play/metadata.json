@@ -1,0 +1,8 @@
+{
+  "name": "sanya-play",
+  "version": "1.0.0",
+  "authors": ["erik-petrov"],
+  "description": "Send the current Spotify track to the Sanya Discord bot via its webhook.",
+  "entries": { "js": "index.js" },
+  "dependencies": []
+}

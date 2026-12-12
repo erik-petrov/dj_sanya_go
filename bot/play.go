@@ -1198,6 +1198,9 @@ func describeTrackException(track lavalink.Track, exc lavalink.Exception) string
 func adviceForException(exc lavalink.Exception) string {
 	c := strings.ToLower(exc.Cause + " " + exc.Message)
 	switch {
+	// First: the same cause lists every client's error, and the others often read "unavailable" or "sign in".
+	case containsAny(c, "remote cipher"):
+		return "🔐 Сломалась расшифровка YouTube (yt-cipher) — YouTube обновил плеер. На сервере: `docker compose pull yt-cipher && docker compose up -d yt-cipher`."
 	case containsAny(c, "not available", "unavailable", "removed", "private", "does not exist", "terminated", "no longer"):
 		return "🚫 Видео недоступно (удалено, приватное или заблокировано). Попробуй другую ссылку или поиск."
 	case containsAny(c, "confirm your age", "sign in to confirm", "age-restricted", "inappropriate", "log in", "sign in"):
@@ -1207,13 +1210,13 @@ func adviceForException(exc lavalink.Exception) string {
 	case containsAny(c, "429", "too many requests", "rate limit", "rate-limit"):
 		return "⏳ Слишком много запросов к источнику. Подожди минуту и попробуй снова."
 	case containsAny(c, "403", "forbidden", "access denied"):
-		return "⛔ Источник отклонил запрос (403). Обычно временно — попробуй ещё раз через минуту. Если повторяется — на сервере пора обновить yt-dlp/poToken."
+		return "⛔ Источник отклонил запрос (403). Обычно временно — попробуй ещё раз через минуту. Если повторяется — на сервере пора обновить yt-cipher и плагин youtube-source."
 	case containsAny(c, "timed out", "timeout", "read timed out", "connection reset", "unexpected end", "premature", "connection"):
 		return "📡 Поток оборвался или таймаут. Попробуй ещё раз — часто помогает."
 	case containsAny(c, "copyright", "blocked it", "who has blocked"):
 		return "©️ Заблокировано правообладателем. Попробуй другую версию."
 	case containsAny(c, "no playable", "no supported", "no formats", "requires login", "sabr", "could not find", "failed to load", "extract", "yt-dlp"):
-		return "🧩 Не удалось получить аудио-поток (проблема извлечения). Попробуй другой трек; если у всех — на сервере пора обновить yt-dlp/poToken."
+		return "🧩 Не удалось получить аудио-поток (проблема извлечения). Попробуй другой трек; если у всех — на сервере пора обновить yt-cipher и плагин youtube-source."
 	}
 	switch exc.Severity {
 	case lavalink.SeverityCommon:

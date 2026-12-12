@@ -50,6 +50,7 @@ func TestAdviceForException(t *testing.T) {
 		want     string // expected substring
 	}{
 		{"Video unavailable", lavalink.SeverityCommon, "недоступно"},
+		{"All clients failed to load the item. Client [WEB] failed: This video is unavailable. Client [TVHTML5] failed: Remote cipher service request to resolve URL failed with status code: 400", lavalink.SeverityCommon, "yt-cipher"},
 		{"This video requires payment; 403 Forbidden", lavalink.SeverityFault, "403"},
 		{"Read timed out", lavalink.SeverityFault, "таймаут"},
 		{"Please sign in to confirm your age", lavalink.SeverityCommon, "ограничение"},

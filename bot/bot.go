@@ -54,6 +54,7 @@ func (b *Bot) Start() error {
 	b.setupLavalink()
 	b.setupPoToken()
 	b.setupEars()
+	go watchGateway(b.s, b.ears)
 	b.setupCommands()
 	b.setupHook()
 	b.setupWeb()
@@ -61,6 +62,59 @@ func (b *Bot) Start() error {
 	b.setupFilter()
 	b.sirusParsing()
 	return nil
+}
+
+const (
+	// gatewayWedgedAfter is how long a session's lock may stay taken. A healthy
+	// session holds it for moments, a connection attempt for under a minute.
+	gatewayWedgedAfter = 2 * time.Minute
+	// gatewayDeadAfter is how long a session may go without a heartbeat ACK while
+	// its lock is free, i.e. while discordgo is still retrying by itself.
+	gatewayDeadAfter = 10 * time.Minute
+)
+
+// watchGateway exits the process, so Docker restarts the bot, once a gateway
+// session is beyond saving. discordgo wedges a session for good when Discord
+// answers a resume with Op 9 Invalid Session, which can follow any reconnect:
+// onEvent's CloseWithCode waits on the session lock Open() is holding, and the
+// bot sits offline without logging anything. Unfixed upstream as of v0.29, and
+// that lock never frees, so a restart is the only way out. Nil sessions (ears
+// disabled) are skipped.
+func watchGateway(sessions ...*discordgo.Session) {
+	health := make([]gatewayHealth, len(sessions))
+	for i := range health {
+		health[i] = gatewayHealth{lockFree: time.Now(), ack: time.Now()}
+	}
+	for range time.Tick(15 * time.Second) {
+		for i, s := range sessions {
+			if s == nil {
+				continue
+			}
+			if problem := health[i].check(s, time.Now()); problem != "" {
+				log.Fatalf("gateway session %d %s, exiting so Docker restarts the bot", i, problem)
+			}
+		}
+	}
+}
+
+// gatewayHealth is when a session's lock was last seen free, and its last known
+// heartbeat ACK.
+type gatewayHealth struct{ lockFree, ack time.Time }
+
+// check returns what is wrong with the session, or "" while it may still recover.
+// It must never block on the session lock: a wedged session holds it forever.
+func (h *gatewayHealth) check(s *discordgo.Session, now time.Time) string {
+	if s.TryRLock() {
+		h.lockFree, h.ack = now, s.LastHeartbeatAck
+		s.RUnlock()
+	}
+	if d := now.Sub(h.lockFree); d > gatewayWedgedAfter {
+		return "has been deadlocked for " + d.Round(time.Second).String()
+	}
+	if d := now.Sub(h.ack); d > gatewayDeadAfter {
+		return "got no heartbeat ACK for " + d.Round(time.Second).String()
+	}
+	return ""
 }
 
 func (b *Bot) Close() {

@@ -48,7 +48,7 @@ func New(boot Boot) (*Bot, error) {
 func (b *Bot) Start() error {
 	loadBans()
 	loadMusicChannels()
-	if err := b.s.Open(); err != nil {
+	if err := openGateway(b.s); err != nil {
 		return err
 	}
 	b.setupLavalink()
@@ -60,7 +60,6 @@ func (b *Bot) Start() error {
 	b.setupWeb()
 	b.setupKick()
 	b.setupFilter()
-	b.sirusParsing()
 	return nil
 }
 
@@ -72,6 +71,16 @@ const (
 	// its lock is free, i.e. while discordgo is still retrying by itself.
 	gatewayDeadAfter = 10 * time.Minute
 )
+
+// openGateway is s.Open() that can't hang: the first login can hit the deadlock
+// described at watchGateway too, before that watchdog is running.
+func openGateway(s *discordgo.Session) error {
+	t := time.AfterFunc(gatewayWedgedAfter, func() {
+		log.Fatal("gateway login has been deadlocked for ", gatewayWedgedAfter, ", exiting so Docker restarts the bot")
+	})
+	defer t.Stop()
+	return s.Open()
+}
 
 // watchGateway exits the process, so Docker restarts the bot, once a gateway
 // session is beyond saving. discordgo wedges a session for good when Discord
@@ -128,39 +137,6 @@ func (b *Bot) Close() {
 		log.Println("Error closing Discord session:", err)
 		return
 	}
-}
-
-func (b *Bot) sirusParsing() {
-	go func() {
-		sirusDataChannel := "1340979801250467861"
-		lastStatus := true
-		for {
-			name, status := b.CheckSirusUp()
-			var str string
-			if status {
-				str = "`WoW Sirus " + name + " теперь имеет статус: онлайн! Скорее заходите чтобы получить 1.5х опыта!`"
-			} else {
-				str = "`WoW Sirus " + name + " теперь имеет статус: оффлайн! Следите за запуском чтобы не пропустить 1.5х опыта!`"
-			}
-
-			if lastStatus != status {
-				_, err := b.s.ChannelMessageSend(sirusDataChannel, str)
-				if err != nil {
-					// The hardcoded announce channel was deleted — stop hammering it
-					// every status flip (this is the source of the "Unknown Channel"
-					// 404 spam), instead of logging a bare error forever.
-					if isUnknownChannel(err) {
-						log.Printf("sirus announcer: channel %s no longer exists — disabling", sirusDataChannel)
-						return
-					}
-					log.Println("sirus announcer send failed:", err)
-				}
-
-				lastStatus = status
-			}
-			time.Sleep(10 * time.Second)
-		}
-	}()
 }
 
 // GetUsersInVoice returns how many users are currently in the given voice channel.

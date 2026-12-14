@@ -561,11 +561,10 @@ func (b *Bot) sendNowPlaying(guildID string, t lavalink.Track) {
 	})
 }
 
-// isUnknownChannel reports whether err is Discord's "Unknown Channel" (10003) —
-// the target channel no longer exists.
-func isUnknownChannel(err error) bool {
+// isRESTCode reports whether err is a Discord API error with the given JSON code.
+func isRESTCode(err error, code int) bool {
 	var re *discordgo.RESTError
-	return errors.As(err, &re) && re.Message != nil && re.Message.Code == discordgo.ErrCodeUnknownChannel
+	return errors.As(err, &re) && re.Message != nil && re.Message.Code == code
 }
 
 // onComponent routes message-component interactions: the now-playing buttons

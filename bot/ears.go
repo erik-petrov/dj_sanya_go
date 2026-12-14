@@ -41,7 +41,7 @@ func (b *Bot) setupEars() {
 	// discordgo's default intents already include guild voice states; we just
 	// need the State to cache voice so the connection works smoothly.
 	s.State.TrackVoice = true
-	if err := s.Open(); err != nil {
+	if err := openGateway(s); err != nil {
 		log.Println("could not open ears session; voice listening disabled:", err)
 		return
 	}
@@ -236,7 +236,12 @@ func (b *Bot) onListen(s *discordgo.Session, i *discordgo.InteractionCreate) {
 		return
 	}
 	msg := "🎤 Слушаю команды в этом канале."
-	if err := b.startListening(i.GuildID, vs.ChannelID); err != nil {
+	// Discord silently ignores a join the bot has no permission for, so without this
+	// check a private channel only shows up as a "timeout waiting for voice".
+	if _, err := b.ears.Channel(vs.ChannelID); isRESTCode(err, discordgo.ErrCodeMissingAccess) {
+		msg = fmt.Sprintf("🔒 У <@%s> нет доступа к <#%s>. В настройках канала → «Права доступа» добавь этого бота и разреши «Просматривать канал» и «Подключаться».", b.ears.State.User.ID, vs.ChannelID)
+	} else if err := b.startListening(i.GuildID, vs.ChannelID); err != nil {
+		log.Printf("[ears] couldn't join channel %s in guild %s: %v", vs.ChannelID, i.GuildID, err)
 		msg = "Couldn't start listening: " + err.Error()
 	} else {
 		// Route voice-command feedback (and now-playing notices) to this channel.

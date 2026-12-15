@@ -229,7 +229,7 @@ func (b *Bot) setupCommands() {
 		},
 		{
 			Name:        "wakeup",
-			Description: "Wakes the user up by shuffling them a lot.",
+			Description: "Drags the user through every other voice channel and back.",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionUser,

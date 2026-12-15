@@ -1,10 +1,8 @@
 package bot
 
 import (
-	"errors"
+	"fmt"
 	"log"
-	"slices"
-	"sort"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -63,99 +61,60 @@ func (b *Bot) onSkip(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	respond(s, i, "Skipped!")
 }
 
+// wakeUp hops the target through every other voice channel, back to back
+// (discordgo's rate limiter is the only brake; every hop plays Discord's move
+// sound), then returns them to the channel they started in.
 func (b *Bot) wakeUp(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	var ogVoice string
-	var skipVcs []string
-
-	g, _ := s.State.Guild(i.GuildID)
-	vs := g.VoiceStates
 	target := i.ApplicationCommandData().Options[0].UserValue(s)
-	for _, voice := range vs {
-		if target.ID == voice.UserID {
-			ogVoice = voice.ChannelID
-		}
-
-		if !slices.Contains(skipVcs, voice.ChannelID) {
-			skipVcs = append(skipVcs, voice.ChannelID)
+	vs, err := s.State.VoiceState(i.GuildID, target.ID)
+	if err != nil || vs.ChannelID == "" {
+		respond(s, i, target.Mention()+" is not in a voice channel.")
+		return
+	}
+	origin := vs.ChannelID
+	g, err := s.State.Guild(i.GuildID)
+	if err != nil {
+		respond(s, i, "Error: "+err.Error())
+		return
+	}
+	var hops []string
+	s.State.RLock()
+	for _, c := range g.Channels {
+		if c.ID != origin && (c.Type == discordgo.ChannelTypeGuildVoice || c.Type == discordgo.ChannelTypeGuildStageVoice) {
+			hops = append(hops, c.ID)
 		}
 	}
+	s.State.RUnlock()
 
-	s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Content: "Waking up " + target.Mention() + "...",
-		},
-	})
-
-	chans := g.Channels
-	sort.Slice(chans, func(i, j int) bool {
-		return chans[i].Position < chans[j].Position
-	})
-
-	for j := 0; j < 3; j++ {
-		if _, err := findUserVoiceState(target.ID, g); err != nil {
-			log.Println(err)
-			return
-		}
-
-		for _, voice := range chans {
-			if slices.Contains(skipVcs, voice.ID) {
-				continue
-			}
-
-			if voice.Type != discordgo.ChannelTypeGuildVoice {
-				continue
-			}
-
-			perms, err := s.State.UserChannelPermissions(s.State.User.ID, voice.ID)
-			if err != nil {
-				log.Println(err)
-				break
-			}
-
-			if perms&discordgo.PermissionVoiceMoveMembers != discordgo.PermissionVoiceMoveMembers {
-				continue
-			}
-
-			if ogVoice == voice.ID {
-				continue
-			}
-
-			if voice.MemberCount != 0 {
-				continue
-			}
-
-			err = s.GuildMemberMove(g.ID, target.ID, &voice.ID)
-			if err != nil {
-				log.Println(err)
-				break
-			}
-
-			time.Sleep(300 * time.Millisecond)
-		}
-
+	respond(s, i, "Waking up "+target.Mention()+"...")
+	start := time.Now()
+	moves, left := rotate(s, i.GuildID, target.ID, append(hops, origin))
+	if left {
+		editInteraction(s, i, target.Mention()+" left voice, so they're awake.")
+		return
 	}
-	s.GuildMemberMove(g.ID, target.ID, &ogVoice)
+	editInteraction(s, i, fmt.Sprintf("Done: %d moves in %s.", moves, time.Since(start).Round(100*time.Millisecond)))
+}
 
-	s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Content: "Done!",
-		},
-	})
+// rotate moves the user through path in order. It stops once they leave voice
+// (they woke up), so a later move can't pull them back in.
+func rotate(s *discordgo.Session, guildID, userID string, path []string) (moves int, left bool) {
+	for _, ch := range path {
+		err := s.GuildMemberMove(guildID, userID, &ch)
+		if isRESTCode(err, discordgo.ErrCodeTargetIsNotConnectedToVoice) {
+			return moves, true
+		}
+		if err != nil {
+			log.Printf("[wakeup] couldn't move %s to %s: %v", userID, ch, err)
+			continue
+		}
+		moves++
+	}
+	return moves, false
 }
 
 func editInteraction(s *discordgo.Session, i *discordgo.InteractionCreate, msg string) {
 	s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
 		Content: &msg,
 	})
-}
-
-func findUserVoiceState(userid string, guild *discordgo.Guild) (*discordgo.VoiceState, error) {
-	for _, vs := range guild.VoiceStates {
-		if vs.UserID == userid {
-			return vs, nil
-		}
-	}
-	return nil, errors.New("could not find user's voice state")
 }

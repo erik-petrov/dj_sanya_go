@@ -3,6 +3,7 @@ package bot
 import (
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -61,9 +62,9 @@ func (b *Bot) onSkip(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	respond(s, i, "Skipped!")
 }
 
-// wakeUp hops the target through every other voice channel, back to back
-// (discordgo's rate limiter is the only brake; every hop plays Discord's move
-// sound), then returns them to the channel they started in.
+// wakeUp hops the target through every other voice channel 15–30 times over, back
+// to back (discordgo's rate limiter is the only brake; every hop plays Discord's
+// move sound), then returns them to the channel they started in.
 func (b *Bot) wakeUp(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	target := i.ApplicationCommandData().Options[0].UserValue(s)
 	vs, err := s.State.VoiceState(i.GuildID, target.ID)
@@ -88,7 +89,11 @@ func (b *Bot) wakeUp(s *discordgo.Session, i *discordgo.InteractionCreate) {
 
 	respond(s, i, "Waking up "+target.Mention()+"...")
 	start := time.Now()
-	moves, left := rotate(s, i.GuildID, target.ID, append(hops, origin))
+	var path []string
+	for range 15 + rand.IntN(16) { // 15–30 laps through the other channels
+		path = append(path, hops...)
+	}
+	moves, left := rotate(s, i.GuildID, target.ID, append(path, origin))
 	if left {
 		editInteraction(s, i, target.Mention()+" left voice, so they're awake.")
 		return

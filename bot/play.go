@@ -426,6 +426,7 @@ const (
 	restartButtonID = "np_restart"
 	stopButtonID    = "np_stop"
 	queueButtonID   = "np_queue"
+	panelButtonID   = "np_panel"
 	pickMenuID      = "np_pick"
 )
 
@@ -488,6 +489,7 @@ func nowPlayingComponents(t lavalink.Track) []discordgo.MessageComponent {
 			btn("Restart ⏮️", restartButtonID+payload),
 			btn("Stop ⏹️", stopButtonID),
 			btn("Queue 📋", queueButtonID),
+			btn("Panel 🎛️", panelButtonID),
 		}},
 	}
 }
@@ -561,6 +563,10 @@ func (b *Bot) sendNowPlaying(guildID string, t lavalink.Track) {
 	})
 }
 
+// interactionResponseLaunchActivity (LAUNCH_ACTIVITY) answers a click by opening
+// the app's Activity; the discordgo fork doesn't define it.
+const interactionResponseLaunchActivity discordgo.InteractionResponseType = 12
+
 // isRESTCode reports whether err is a Discord API error with the given JSON code.
 func isRESTCode(err error, code int) bool {
 	var re *discordgo.RESTError
@@ -577,6 +583,21 @@ func (b *Bot) onComponent(s *discordgo.Session, i *discordgo.InteractionCreate) 
 	// The /filter-config removal menu is independent of music playback.
 	if name == filterRemoveID {
 		b.onFilterRemove(s, i)
+		return
+	}
+
+	// The Panel button opens the web panel as a Discord Activity. It works without
+	// Lavalink, so it comes before that check. Discord refuses the launch if
+	// Activities aren't turned on for this bot's app (e.g. the staging bot).
+	if name == panelButtonID {
+		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: interactionResponseLaunchActivity})
+		if err != nil {
+			log.Println("launch activity:", err)
+			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionResponseChannelMessageWithSource,
+				Data: &discordgo.InteractionResponseData{Content: "Не получилось открыть панель: у этого бота не включены Activities.", Flags: discordgo.MessageFlagsEphemeral},
+			})
+		}
 		return
 	}
 

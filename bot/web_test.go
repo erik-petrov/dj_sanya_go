@@ -58,3 +58,15 @@ func TestWebAuthGate(t *testing.T) {
 		t.Fatalf("foreign guild: ok=%v code=%d", ok, rr.Code)
 	}
 }
+
+// Staging's panel (WEB_OWNERS_ONLY=true) lets only OWNER_IDS sign in.
+func TestWebOwnersOnly(t *testing.T) {
+	t.Setenv("OWNER_IDS", "1, 2")
+	if !webLoginAllowed("3") {
+		t.Fatal("open panel must let anyone sign in")
+	}
+	t.Setenv("WEB_OWNERS_ONLY", "true")
+	if !webLoginAllowed("2") || webLoginAllowed("3") || webLoginAllowed("") {
+		t.Fatal("owners-only panel must admit owners and nobody else")
+	}
+}

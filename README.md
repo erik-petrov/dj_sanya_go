@@ -49,7 +49,9 @@ tests), each deployed automatically by `.github/workflows/ci.yml` after a merge:
 Work on a feature branch → pull request into `develop` → test on the staging bot →
 pull request `develop` → `main`. Staging is a full separate copy of the stack (own
 Lavalink, STT, yt-cipher, bgutil, data and network); its `.env` sets
-`NAME_PREFIX=staging-`, `VERSION=staging` and `WEB_PORT=6778`.
+`NAME_PREFIX=staging-`, `VERSION=staging` and `WEB_PORT=6778`. Its web panel is
+https://sanya-jr.koteman123.eu, and `WEB_OWNERS_ONLY=true` limits sign-in (website
+and Activity) to `OWNER_IDS`.
 
 The workflow SSHes in with a key that may only run `~/bin/sanya-deploy`
 (`deploy/deploy.sh`). Secrets: `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`,

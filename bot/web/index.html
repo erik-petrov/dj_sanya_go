@@ -139,6 +139,7 @@ async function api(path, opts = {}, retried = false) {
 async function activityLogin() {
   const { code } = await sdk.commands.authorize({ client_id: clientId, response_type: 'code', state: '', prompt: 'none', scope: ['identify', 'guilds'] });
   const res = await fetch('/api/activity/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+  if (res.status === 403) throw new Error('owners only');
   if (!res.ok) throw new Error('login ' + res.status);
   const out = await res.json();
   await sdk.commands.authenticate({ access_token: out.access_token });
@@ -161,7 +162,11 @@ async function init() {
   if (activity) {
     $('logoutRow').classList.add('hidden');
     $('guild').classList.add('hidden');
-    try { only = await startActivity(); } catch (e) { console.error(e); signedOut('Couldn\'t sign in through Discord. Close and reopen the Activity.'); return; }
+    try { only = await startActivity(); } catch (e) {
+      console.error(e);
+      signedOut(e.message === 'owners only' ? 'This panel is limited to the bot\'s owners.' : 'Couldn\'t sign in through Discord. Close and reopen the Activity.');
+      return;
+    }
   }
   let me;
   try { me = await (await api('/api/me')).json(); } catch { return; }

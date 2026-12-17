@@ -151,6 +151,16 @@ func guildParam(w http.ResponseWriter, r *http.Request, sess *webSession) (strin
 	return g, true
 }
 
+// webLoginAllowed reports whether a user may sign in to the panel. With
+// WEB_OWNERS_ONLY=true (staging) only OWNER_IDS can; otherwise anyone who shares a
+// server with the bot. Checked when a session is created, so the website and the
+// Activity are both covered.
+func webLoginAllowed(userID string) bool {
+	return os.Getenv("WEB_OWNERS_ONLY") != "true" || isOwnerID(userID)
+}
+
+const ownersOnlyMsg = "This panel is limited to the bot's owners."
+
 // ---- pages ----
 
 func (b *Bot) webIndex(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +208,10 @@ func (b *Bot) webCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "login failed", http.StatusBadGateway)
 		return
 	}
+	if !webLoginAllowed(user.ID) {
+		http.Error(w, ownersOnlyMsg, http.StatusForbidden)
+		return
+	}
 	sid := randID()
 	webSessions.Store(sid, &webSession{userID: user.ID, username: user.Username, guilds: guilds})
 	http.SetCookie(w, &http.Cookie{Name: "sanya_session", Value: sid, Path: "/", MaxAge: 7 * 24 * 3600, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
@@ -233,6 +247,10 @@ func (b *Bot) activityLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Println("activity fetch user:", err)
 		http.Error(w, "login failed", http.StatusBadGateway)
+		return
+	}
+	if !webLoginAllowed(user.ID) {
+		http.Error(w, ownersOnlyMsg, http.StatusForbidden)
 		return
 	}
 	sid := randID()

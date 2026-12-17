@@ -53,8 +53,8 @@
   <!-- login -->
   <section id="login" class="hidden center">
     <h1>🎧 Sanya</h1>
-    <p class="muted">Sign in to control the bot.</p>
-    <a class="btn" href="/login"><button class="primary">Login with Discord</button></a>
+    <p id="loginMsg" class="muted">Sign in to control the bot.</p>
+    <a id="loginLink" class="btn" href="/login"><button class="primary">Login with Discord</button></a>
   </section>
 
   <!-- banned -->
@@ -99,7 +99,7 @@
         <ol id="queue" class="queue"><li class="muted" style="border:0">empty</li></ol>
       </div>
 
-      <p><a class="btn" href="/logout"><button>Logout</button></a></p>
+      <p id="logoutRow"><a class="btn" href="/logout"><button>Logout</button></a></p>
     </div>
   </section>
 </main>
@@ -108,22 +108,75 @@
 const $ = (id) => document.getElementById(id);
 const fmt = (ms) => { const s = Math.max(0, Math.floor(ms/1000)); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); };
 let guild = null, seeking = false, paused = false, repeat = false;
+// Inside a Discord Activity the page is opened with ?frame_id=…; there it signs in
+// through Discord's SDK and sends its session in a header instead of a cookie.
+const activity = new URLSearchParams(location.search).has('frame_id');
+let session = null, sdk = null, clientId = null, relogin = null;
 
 function show(id) { for (const s of ['login','banned','app']) $(s).classList.toggle('hidden', s !== id); }
 
-async function api(path, opts) {
+function signedOut(msg) {
+  if (activity) { $('loginLink').classList.add('hidden'); $('loginMsg').textContent = msg; }
+  show('login');
+}
+
+async function api(path, opts = {}, retried = false) {
+  if (session) opts.headers = { ...opts.headers, Authorization: 'Bearer ' + session };
   const res = await fetch(path, opts);
-  if (res.status === 401) { show('login'); throw 'unauth'; }
+  // The bot keeps sessions in memory, so a restart logs everyone out. In the
+  // Activity, sign in again silently (one shared attempt) and retry the request.
+  if (res.status === 401 && activity && !retried) {
+    relogin ??= activityLogin().finally(() => { relogin = null; });
+    try { await relogin; return await api(path, opts, true); } catch (e) { console.error(e); }
+  }
+  if (res.status === 401) { signedOut('Session expired. Close and reopen the Activity.'); throw 'unauth'; }
   if (res.status === 403) { show('banned'); throw 'banned'; }
   return res;
 }
 
+// activityLogin signs in through the Discord SDK. Discord asks the user to allow
+// it only the first time; after that (or after using the website login) it's silent.
+async function activityLogin() {
+  const { code } = await sdk.commands.authorize({ client_id: clientId, response_type: 'code', state: '', prompt: 'none', scope: ['identify', 'guilds'] });
+  const res = await fetch('/api/activity/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+  if (res.status === 403) throw new Error('owners only');
+  if (!res.ok) throw new Error('login ' + res.status);
+  const out = await res.json();
+  await sdk.commands.authenticate({ access_token: out.access_token });
+  session = out.session;
+}
+
+// startActivity connects to Discord, signs in, and returns the server the Activity
+// was opened in.
+async function startActivity() {
+  clientId = (await (await fetch('/api/activity/config')).json()).client_id;
+  const { DiscordSDK } = await import('/discord-sdk.js');
+  sdk = new DiscordSDK(clientId);
+  await sdk.ready();
+  await activityLogin();
+  return sdk.guildId;
+}
+
 async function init() {
+  let only = null;
+  if (activity) {
+    $('logoutRow').classList.add('hidden');
+    $('guild').classList.add('hidden');
+    try { only = await startActivity(); } catch (e) {
+      console.error(e);
+      signedOut(e.message === 'owners only' ? 'This panel is limited to the bot\'s owners.' : 'Couldn\'t sign in through Discord. Close and reopen the Activity.');
+      return;
+    }
+  }
   let me;
   try { me = await (await api('/api/me')).json(); } catch { return; }
   $('who').textContent = me.user ? 'as ' + me.user : '';
   const sel = $('guild');
   sel.innerHTML = '';
+  if (activity) {
+    me.guilds = (me.guilds || []).filter(g => g.id === only);
+    $('noguilds').textContent = 'Open this Activity in a voice channel of a server Sanya is in.';
+  }
   if (!me.guilds || !me.guilds.length) { $('noguilds').classList.remove('hidden'); show('app'); return; }
   for (const g of me.guilds) { const o = document.createElement('option'); o.value = g.id; o.textContent = g.name; sel.appendChild(o); }
   guild = me.guilds[0].id;
@@ -178,7 +231,7 @@ $('repeat').onclick = () => send('/api/repeat?guild=' + guild, { method:'POST' }
 
 function doPlay(query) {
   return api('/api/play?guild=' + guild, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ query }) })
-    .then(r => { if (r.status === 409) alert('Join a voice channel first.'); poll(); }).catch(()=>{});
+    .then(r => { if (r.status === 409) $('results').innerHTML = '<p class="muted">Join a voice channel first.</p>'; poll(); }).catch(()=>{});
 }
 $('playBtn').onclick = () => { const v = $('playInput').value.trim(); if (v) { doPlay(v); $('playInput').value=''; } };
 $('playInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('playBtn').click(); });

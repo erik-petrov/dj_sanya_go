@@ -30,6 +30,15 @@ import (
 //go:embed web/index.html
 var webIndex []byte
 
+// Discord's Embedded App SDK (@discord/embedded-app-sdk 2.5.0) bundled into one
+// file, for the panel's Activity mode: inside Discord the page may only load
+// scripts through Discord's proxy, so it can't come from a CDN. Rebuild with
+// `esbuild --bundle --format=esm --minify` over `export { DiscordSDK } from
+// '@discord/embedded-app-sdk'`.
+//
+//go:embed web/discord-sdk.js
+var discordSDK []byte
+
 var (
 	webBaseURL      string
 	webClientID     string
@@ -58,6 +67,14 @@ func (b *Bot) setupWeb() {
 	mux.HandleFunc("/login", b.webLogin)
 	mux.HandleFunc("/callback", b.webCallback)
 	mux.HandleFunc("/logout", b.webLogout)
+	mux.HandleFunc("/discord-sdk.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = w.Write(discordSDK)
+	})
+	mux.HandleFunc("/api/activity/config", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]string{"client_id": webClientID})
+	})
+	mux.HandleFunc("POST /api/activity/login", b.activityLogin)
 	mux.HandleFunc("/api/me", b.webAuth(b.apiMe))
 	mux.HandleFunc("/api/state", b.webAuth(b.apiState))
 	mux.HandleFunc("/api/play", b.webAuth(b.apiPlay))
@@ -89,12 +106,20 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// sessionOf finds the caller's session: the cookie on the website, or the
+// "Authorization: Bearer <session>" header in the Discord Activity, where the page
+// runs in an iframe on discordsays.com and browsers (Safari, the iOS app) drop
+// cookies.
 func (b *Bot) sessionOf(r *http.Request) *webSession {
-	c, err := r.Cookie("sanya_session")
-	if err != nil {
-		return nil
+	sid, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		c, err := r.Cookie("sanya_session")
+		if err != nil {
+			return nil
+		}
+		sid = c.Value
 	}
-	if v, ok := webSessions.Load(c.Value); ok {
+	if v, ok := webSessions.Load(sid); ok {
 		return v.(*webSession)
 	}
 	return nil
@@ -125,6 +150,16 @@ func guildParam(w http.ResponseWriter, r *http.Request, sess *webSession) (strin
 	}
 	return g, true
 }
+
+// webLoginAllowed reports whether a user may sign in to the panel. With
+// WEB_OWNERS_ONLY=true (staging) only OWNER_IDS can; otherwise anyone who shares a
+// server with the bot. Checked when a session is created, so the website and the
+// Activity are both covered.
+func webLoginAllowed(userID string) bool {
+	return os.Getenv("WEB_OWNERS_ONLY") != "true" || isOwnerID(userID)
+}
+
+const ownersOnlyMsg = "This panel is limited to the bot's owners."
 
 // ---- pages ----
 
@@ -161,7 +196,7 @@ func (b *Bot) webCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no code", http.StatusBadRequest)
 		return
 	}
-	token, err := discordTokenExchange(code)
+	token, err := discordTokenExchange(code, webBaseURL+"/callback")
 	if err != nil {
 		log.Println("oauth token exchange:", err)
 		http.Error(w, "login failed", http.StatusBadGateway)
@@ -171,6 +206,10 @@ func (b *Bot) webCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Println("oauth fetch user:", err)
 		http.Error(w, "login failed", http.StatusBadGateway)
+		return
+	}
+	if !webLoginAllowed(user.ID) {
+		http.Error(w, ownersOnlyMsg, http.StatusForbidden)
 		return
 	}
 	sid := randID()
@@ -187,6 +226,38 @@ func (b *Bot) webLogout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
+// activityLogin finishes sign-in inside the Discord Activity: the page gets a
+// code from the SDK's authorize(), we swap it for a token and open a session. The
+// token goes back too, because the page must hand it to the SDK's authenticate().
+func (b *Bot) activityLogin(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if json.NewDecoder(r.Body).Decode(&in) != nil || in.Code == "" {
+		http.Error(w, "no code", http.StatusBadRequest)
+		return
+	}
+	token, err := discordTokenExchange(in.Code, "") // Activity codes carry no redirect URI
+	if err != nil {
+		log.Println("activity token exchange:", err)
+		http.Error(w, "login failed", http.StatusBadGateway)
+		return
+	}
+	user, guilds, err := discordUserAndGuilds(token)
+	if err != nil {
+		log.Println("activity fetch user:", err)
+		http.Error(w, "login failed", http.StatusBadGateway)
+		return
+	}
+	if !webLoginAllowed(user.ID) {
+		http.Error(w, ownersOnlyMsg, http.StatusForbidden)
+		return
+	}
+	sid := randID()
+	webSessions.Store(sid, &webSession{userID: user.ID, username: user.Username, guilds: guilds})
+	writeJSON(w, map[string]string{"session": sid, "access_token": token})
+}
+
 // ---- Discord OAuth (hand-rolled) ----
 
 type discordUser struct {
@@ -194,14 +265,17 @@ type discordUser struct {
 	Username string `json:"username"`
 }
 
-func discordTokenExchange(code string) (string, error) {
-	resp, err := http.PostForm("https://discord.com/api/oauth2/token", url.Values{
+func discordTokenExchange(code, redirectURI string) (string, error) {
+	form := url.Values{
 		"client_id":     {webClientID},
 		"client_secret": {webClientSecret},
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
-		"redirect_uri":  {webBaseURL + "/callback"},
-	})
+	}
+	if redirectURI != "" {
+		form.Set("redirect_uri", redirectURI)
+	}
+	resp, err := http.PostForm("https://discord.com/api/oauth2/token", form)
 	if err != nil {
 		return "", err
 	}

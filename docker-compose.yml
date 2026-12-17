@@ -7,13 +7,19 @@
 # lavalink/application.yml. Service names are the hostnames on the compose
 # network (bot -> lavalink:2333, lavalink -> http://bgutil:4416 for yt-dlp
 # poTokens, bot -> http://stt:8000); nothing is exposed to the host.
+#
+# Staging is a second checkout of this repo (develop branch) running its own full
+# copy of the stack. Its .env sets NAME_PREFIX=staging-, VERSION=staging and
+# WEB_PORT so container names, image tags and the panel port don't collide with
+# production, which leaves them unset. Volumes and the network are per checkout
+# already (compose prefixes them with the folder name). See deploy/deploy.sh.
 
 services:
   # Remote cipher server for the youtube-source plugin: deciphers YouTube's stream
   # signatures, since youtube-source's built-in cipher is broken (youtube-source#241).
   yt-cipher:
     image: ghcr.io/kikkia/yt-cipher:master
-    container_name: yt-cipher
+    container_name: ${NAME_PREFIX:-}yt-cipher
     restart: unless-stopped
     environment:
       # Only the IAS variant works reliably right now (per yt-cipher docs).
@@ -28,7 +34,7 @@ services:
   # streams past the bot check. Port 4416 stays on the compose network.
   bgutil:
     image: brainicism/bgutil-ytdlp-pot-provider
-    container_name: bgutil
+    container_name: ${NAME_PREFIX:-}bgutil
     restart: unless-stopped
 
   # Lavalink audio node. Built locally (lavalink/Dockerfile) to bake in yt-dlp,
@@ -36,8 +42,8 @@ services:
   # Auto-downloads the Lavalink plugins pinned in application.yml on startup.
   lavalink:
     build: ./lavalink
-    image: dj_sanya_lavalink
-    container_name: lavalink
+    image: dj_sanya_lavalink:${VERSION:-latest}
+    container_name: ${NAME_PREFIX:-}lavalink
     restart: unless-stopped
     depends_on:
       - yt-cipher # youtube-source deciphers stream URLs through it
@@ -57,7 +63,7 @@ services:
   # Speech-to-text sidecar (faster-whisper, Russian) for voice commands.
   stt:
     build: ./stt
-    container_name: stt
+    container_name: ${NAME_PREFIX:-}stt
     restart: unless-stopped
     environment:
       - STT_ENGINE=gigaam    # gigaam (Russian, CPU) | whisper (fallback)
@@ -70,7 +76,7 @@ services:
   dj_sanya_go:
     build: . # build the local code (the published image lacks the Lavalink work)
     image: koteman123/dj_sanya_go:${VERSION:-latest}
-    container_name: sanya
+    container_name: ${NAME_PREFIX:-}sanya
     restart: unless-stopped
     depends_on:
       - lavalink
@@ -96,7 +102,7 @@ services:
       - FILTER_FILE=/data/filter.json # persisted per-guild filter config (reuses bandata volume)
       - WEB_ADDR=:8080 # web control panel (needs WEB_BASE_URL + DISCORD_CLIENT_ID/SECRET in .env)
     ports:
-      - "127.0.0.1:6777:8080" # web panel — reverse-proxy your domain to this
+      - "127.0.0.1:${WEB_PORT:-6777}:8080" # web panel — reverse-proxy your domain to this
     volumes:
       - bandata:/data # persist the ban list across restarts/recreation
 

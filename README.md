@@ -38,11 +38,23 @@ restrict to one channel).
 
 ## Deploy
 
-Server-side (docker-compose):
+Two branches, both protected (changes only through pull requests with passing
+tests), each deployed automatically by `.github/workflows/ci.yml` after a merge:
 
-```bash
-git pull && docker compose up -d --build dj_sanya_go
-```
+| Branch    | Environment | Server folder        | Discord bot |
+|-----------|-------------|----------------------|-------------|
+| `develop` | staging     | `~/dj_sanya_staging` | staging app |
+| `main`    | production  | `~/dj_sanya_go`      | Sanya       |
+
+Work on a feature branch → pull request into `develop` → test on the staging bot →
+pull request `develop` → `main`. Staging is a full separate copy of the stack (own
+Lavalink, STT, yt-cipher, bgutil, data and network); its `.env` sets
+`NAME_PREFIX=staging-`, `VERSION=staging` and `WEB_PORT=6778`.
+
+The workflow SSHes in with a key that may only run `~/bin/sanya-deploy`
+(`deploy/deploy.sh`). Secrets: `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`,
+`DEPLOY_HOST`. To deploy by hand on the server: `~/bin/sanya-deploy staging` or
+`~/bin/sanya-deploy production`.
 
 Rebuild Lavalink (yt-dlp/deno/sanitizer changes) only when `lavalink/` changed:
 

@@ -41,10 +41,10 @@ restrict to one channel).
 Two branches, both protected (changes only through pull requests with passing
 tests), each deployed automatically by `.github/workflows/ci.yml` after a merge:
 
-| Branch    | Environment | Server folder        | Discord bot |
-|-----------|-------------|----------------------|-------------|
-| `develop` | staging     | `~/dj_sanya_staging` | staging app |
-| `main`    | production  | `~/dj_sanya_go`      | Sanya       |
+| Branch    | Environment | Server folder   | Discord bot |
+|-----------|-------------|-----------------|-------------|
+| `develop` | staging     | `~/dj_sanya_jr` | staging app |
+| `main`    | production  | `~/dj_sanya_go` | Sanya       |
 
 Work on a feature branch → pull request into `develop` → test on the staging bot →
 pull request `develop` → `main`. Staging is a full separate copy of the stack (own

@@ -2,7 +2,7 @@
 # Deploys one environment on the server: fast-forwards its checkout to the
 # branch and rebuilds/restarts its compose stack, then fails if the bot isn't up.
 #
-#   staging     ~/dj_sanya_staging  develop
+#   staging     ~/dj_sanya_jr       develop
 #   production  ~/dj_sanya_go       main
 #
 # GitHub Actions runs it over SSH with a key that can do nothing else: the key's
@@ -16,7 +16,7 @@ set -eu
 
 main() {
 	case "${SSH_ORIGINAL_COMMAND:-${1:-}}" in
-	staging) dir="$HOME/dj_sanya_staging" branch=develop ;;
+	staging) dir="$HOME/dj_sanya_jr" branch=develop ;;
 	production) dir="$HOME/dj_sanya_go" branch=main ;;
 	*)
 		echo "usage: sanya-deploy staging|production" >&2

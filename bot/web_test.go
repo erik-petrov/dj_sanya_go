@@ -28,6 +28,22 @@ func TestWebAuthGate(t *testing.T) {
 		t.Fatalf("valid session: called=%v code=%d", called, rr.Code)
 	}
 
+	// The Discord Activity sends the session in a header instead of a cookie.
+	called = false
+	bearer := httptest.NewRequest("GET", "/api/x", nil)
+	bearer.Header.Set("Authorization", "Bearer sid1")
+	rr = httptest.NewRecorder()
+	h(rr, bearer)
+	if !called || rr.Code != 200 {
+		t.Fatalf("bearer session: called=%v code=%d", called, rr.Code)
+	}
+	bearer.Header.Set("Authorization", "Bearer nope")
+	rr = httptest.NewRecorder()
+	h(rr, bearer)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("unknown bearer: want 401 got %d", rr.Code)
+	}
+
 	banUser("u1")
 	defer unbanUser("u1")
 	called = false

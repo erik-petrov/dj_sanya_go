@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"encoding/json"
 	"log"
 	"time"
 
@@ -386,7 +387,42 @@ func (b *Bot) setupCommands() {
 	// in a single call. With an empty guildID it targets the global scope, so
 	// the commands show up in every server the bot is in. Non-fatal: a transient
 	// failure shouldn't take the whole bot down.
-	if _, err := b.s.ApplicationCommandBulkOverwrite(b.s.State.User.ID, b.guildID, commands); err != nil {
+	if err := registerCommands(b.s, b.guildID, commands); err != nil {
 		log.Println("failed to register slash commands:", err)
 	}
+}
+
+// registerCommands bulk-overwrites the app's commands, keeping the Activity's
+// "Launch" command (type 4, PRIMARY_ENTRY_POINT) that Discord creates once
+// Activities are turned on: leaving it out fails the whole overwrite (error 50240).
+// discordgo has no type for it, so it is carried over as raw JSON.
+func registerCommands(s *discordgo.Session, guildID string, commands []*discordgo.ApplicationCommand) error {
+	endpoint := discordgo.EndpointApplicationGlobalCommands(s.State.User.ID)
+	if guildID != "" {
+		endpoint = discordgo.EndpointApplicationGuildCommands(s.State.User.ID, guildID)
+	}
+	all := make([]any, 0, len(commands)+1)
+	for _, c := range commands {
+		all = append(all, c)
+	}
+	if guildID == "" { // entry point commands are global only
+		body, err := s.RequestWithBucketID("GET", endpoint, nil, endpoint)
+		if err != nil {
+			return err
+		}
+		var existing []map[string]any
+		if err := json.Unmarshal(body, &existing); err != nil {
+			return err
+		}
+		for _, c := range existing {
+			if c["type"] == float64(4) {
+				delete(c, "id")
+				delete(c, "application_id")
+				delete(c, "version")
+				all = append(all, c)
+			}
+		}
+	}
+	_, err := s.RequestWithBucketID("PUT", endpoint, all, endpoint)
+	return err
 }

@@ -2,9 +2,11 @@ package bot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"os"
 	"regexp"
 	"strconv"
@@ -85,6 +87,144 @@ type LavalinkQueue struct {
 	retryPending bool              // a retry is queued for onTrackEnd to perform
 
 	fallback *trackFallback // SoundCloud search queued for a track YouTube won't play
+
+	history []playedTrack // newest first, at most maxHistory; for the web panel
+}
+
+// playedTrack is one entry of a guild's recently-played list.
+type playedTrack struct {
+	Track lavalink.Track
+	At    time.Time
+}
+
+const maxHistory = 20
+
+// noteStarted records a track start in the recently-played list. A track looping
+// on repeat counts once.
+func (q *LavalinkQueue) noteStarted(t lavalink.Track) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.history) > 0 && q.history[0].Track.Info.Identifier == t.Info.Identifier {
+		return
+	}
+	q.history = append([]playedTrack{{t, time.Now()}}, q.history...)
+	if len(q.history) > maxHistory {
+		q.history = q.history[:maxHistory]
+	}
+}
+
+// History returns a copy of the recently-played list, newest first.
+func (q *LavalinkQueue) History() []playedTrack {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return append([]playedTrack(nil), q.history...)
+}
+
+// at reports whether queue position i holds the track with identifier id. The
+// panel sends both, so an edit can't hit a different track after the queue moved.
+func (q *LavalinkQueue) at(i int, id string) bool {
+	return i >= 0 && i < len(q.tracks) && q.tracks[i].Info.Identifier == id
+}
+
+// Remove drops the track at position i if it is still the one with identifier id.
+func (q *LavalinkQueue) Remove(i int, id string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.at(i, id) {
+		return false
+	}
+	q.tracks = append(q.tracks[:i], q.tracks[i+1:]...)
+	return true
+}
+
+// MoveToFront makes the track at position i (still identifier id) play next.
+func (q *LavalinkQueue) MoveToFront(i int, id string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.at(i, id) {
+		return false
+	}
+	t := q.tracks[i]
+	copy(q.tracks[1:i+1], q.tracks[:i])
+	q.tracks[0] = t
+	return true
+}
+
+// Shuffle puts the queued tracks in random order.
+func (q *LavalinkQueue) Shuffle() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	rand.Shuffle(len(q.tracks), func(i, j int) { q.tracks[i], q.tracks[j] = q.tracks[j], q.tracks[i] })
+}
+
+// requester is who asked for a track: shown as "Queued by" in the web panel.
+// Carried in the track's userData, which Lavalink hands back with the player.
+type requester struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// tagged returns the track marked as requested by by (unchanged if by is empty).
+func tagged(t lavalink.Track, by requester) lavalink.Track {
+	if by.ID == "" {
+		return t
+	}
+	if out, err := t.WithUserData(map[string]requester{"by": by}); err == nil {
+		return out
+	}
+	return t
+}
+
+// requesterOf reads back the requester set by tagged; empty when unknown.
+func requesterOf(t lavalink.Track) requester {
+	var d struct {
+		By requester `json:"by"`
+	}
+	if len(t.UserData) > 0 {
+		_ = json.Unmarshal([]byte(t.UserData), &d)
+	}
+	return d.By
+}
+
+// memberRequester names an interaction's user the way the server shows them.
+func memberRequester(m *discordgo.Member) requester {
+	if m == nil || m.User == nil {
+		return requester{}
+	}
+	return requester{m.User.ID, memberName(m)}
+}
+
+// memberName is a member's server nickname, else display name, else username.
+func memberName(m *discordgo.Member) string {
+	switch {
+	case m.Nick != "":
+		return m.Nick
+	case m.User.GlobalName != "":
+		return m.User.GlobalName
+	}
+	return m.User.Username
+}
+
+// userRequester resolves a user ID (voice commands, the Spotify hook) through
+// the member cache; the ID alone still works if they aren't cached.
+func (b *Bot) userRequester(guildID, userID string) requester {
+	if userID == "" {
+		return requester{}
+	}
+	if m, err := b.s.State.Member(guildID, userID); err == nil && m.User != nil {
+		return requester{userID, memberName(m)}
+	}
+	return requester{ID: userID}
+}
+
+// playResult says what a play request did, for the web panel's messages.
+type playResult struct {
+	Status   string `json:"status"` // playing, queued, playlist, notfound, error
+	Title    string `json:"title,omitempty"`
+	Position int    `json:"position,omitempty"` // queue position when queued
+	Count    int    `json:"count,omitempty"`    // tracks added from a playlist
+	Playlist string `json:"playlist,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // trackFallback is a SoundCloud search queued for a track YouTube wouldn't play.
@@ -701,7 +841,7 @@ func (b *Bot) onRepeatButton(s *discordgo.Session, i *discordgo.InteractionCreat
 	if guildID != i.GuildID {
 		announceChannels.Store(guildID, ch) // panel to the target voice channel's text chat
 	}
-	go b.loadAndPlay(guildID, ch, identifier, displayName, func(m string) { b.ephemeralFollowup(s, i, m) })
+	go b.loadAndPlay(guildID, ch, identifier, displayName, memberRequester(i.Member), func(m string) { b.ephemeralFollowup(s, i, m) })
 }
 
 // onRestartButton seeks the current track back to 0:00 — only when the clicked
@@ -903,12 +1043,13 @@ func (b *Bot) onPickMenu(s *discordgo.Session, i *discordgo.InteractionCreate, t
 			_, _ = b.s.ChannelMessageSend(announceID, m)
 		}
 	}
-	go b.startOrQueue(ps.guildID, ps.voiceChannelID, track, report)
+	go b.startOrQueue(ps.guildID, ps.voiceChannelID, track, memberRequester(i.Member), report)
 }
 
 // startOrQueue plays an already-resolved track immediately (joining voice) when
 // nothing is playing, or appends it to the queue otherwise.
-func (b *Bot) startOrQueue(guildID, voiceChannelID string, track lavalink.Track, report func(string)) {
+func (b *Bot) startOrQueue(guildID, voiceChannelID string, track lavalink.Track, by requester, report func(string)) {
+	track = tagged(track, by)
 	b.warmVoice(guildID, voiceChannelID)
 	player := GetOrCreatePlayer(guildID)
 	if player == nil {
@@ -980,6 +1121,11 @@ func (b *Bot) ToggleRepeat(guildID string) bool {
 	return true
 }
 
+// SetRepeat sets the guild's repeat mode outright (the web panel's 3-way button).
+func (b *Bot) SetRepeat(guildID string, mode QueueType) {
+	LavalinkQueues.Get(guildID).Type = mode
+}
+
 // maxConsecutiveFails caps how many failing tracks the queue auto-skips in a row
 // before it stops, so a systemic problem doesn't blast through the whole queue with
 // error spam. A clean finish resets the counter.
@@ -1003,7 +1149,9 @@ const maxStreamRetries = 2
 // failure (dies immediately) from a track that played through and only faulted at
 // the very end.
 func (b *Bot) onTrackStart(player disgolink.Player, event lavalink.TrackStartEvent) {
-	LavalinkQueues.Get(event.GuildID().String()).markStarted()
+	queue := LavalinkQueues.Get(event.GuildID().String())
+	queue.markStarted()
+	queue.noteStarted(event.Track)
 }
 
 // onTrackEnd advances the queue: past a track that finished, and past one that
@@ -1310,7 +1458,11 @@ func (b *Bot) SkipLavalink(guildID string) error {
 	if player == nil {
 		return errors.New("no active player")
 	}
-	next, ok := LavalinkQueues.Get(guildID).Next()
+	queue := LavalinkQueues.Get(guildID)
+	if cur := player.Track(); cur != nil && queue.Type == QueueTypeRepeatQueue {
+		queue.Add(*cur) // a skipped song stays in the loop, like one that finished
+	}
+	next, ok := queue.Next()
 	if !ok {
 		return player.Update(context.TODO(), lavalink.WithNullTrack())
 	}
@@ -1386,7 +1538,7 @@ func (b *Bot) onPlay(s *discordgo.Session, i *discordgo.InteractionCreate) {
 		return
 	}
 
-	b.playWithFallback(guildID, voiceChannel, identifier, displayName, rawQuery, func(m string) {
+	b.playWithFallback(guildID, voiceChannel, identifier, displayName, rawQuery, memberRequester(i.Member), func(m string) {
 		editInteraction(s, i, m)
 	})
 }
@@ -1394,9 +1546,10 @@ func (b *Bot) onPlay(s *discordgo.Session, i *discordgo.InteractionCreate) {
 // playWithFallback plays identifier and, when a Cyrillic free-text query found
 // nothing, retries once with the query transliterated to Latin — spoken English
 // titles come out of the Russian STT as Cyrillic phonetics.
-func (b *Bot) playWithFallback(guildID, voiceChannelID, identifier, displayName, rawQuery string, report func(string)) {
+func (b *Bot) playWithFallback(guildID, voiceChannelID, identifier, displayName, rawQuery string, by requester, report func(string)) (res playResult) {
 	play := func(id string) (notFound bool) {
-		return b.loadAndPlay(guildID, voiceChannelID, id, displayName, report)
+		res = b.loadAndPlay(guildID, voiceChannelID, id, displayName, by, report)
+		return res.Status == "notfound"
 	}
 	if !play(identifier) {
 		return
@@ -1417,13 +1570,14 @@ func (b *Bot) playWithFallback(guildID, voiceChannelID, identifier, displayName,
 		return
 	}
 	play(lavalink.SearchTypeYouTube.Apply(latin + searchSuffix))
+	return
 }
 
 // loadAndPlay resolves an identifier on the Lavalink node and either starts it
 // (if nothing is playing) or queues it. Status goes through the report callback
 // so the slash command (interaction edit) and the voice command (channel
 // message) share this core. Caller must have checked LavalinkClient != nil.
-func (b *Bot) loadAndPlay(guildID, voiceChannelID, identifier, displayName string, report func(string)) (notFound bool) {
+func (b *Bot) loadAndPlay(guildID, voiceChannelID, identifier, displayName string, by requester, report func(string)) (res playResult) {
 	b.warmVoice(guildID, voiceChannelID)
 	player := GetOrCreatePlayer(guildID)
 	queue := LavalinkQueues.Get(guildID)
@@ -1432,41 +1586,52 @@ func (b *Bot) loadAndPlay(guildID, voiceChannelID, identifier, displayName strin
 	defer cancel()
 
 	var toPlay *lavalink.Track
+	queued := func(tracks ...lavalink.Track) {
+		for i := range tracks {
+			tracks[i] = tagged(tracks[i], by)
+		}
+		queue.Add(tracks...)
+		res.Position = len(queue.List())
+	}
 	LavalinkClient.BestNode().LoadTracksHandler(ctx, identifier, disgolink.NewResultHandler(
 		func(track lavalink.Track) {
 			if displayName != "" {
 				track.Info.Title = displayName // uploaded files: show the filename
 			}
 			report("Loaded: `" + track.Info.Title + "`")
+			res = playResult{Status: "queued", Title: track.Info.Title}
 			if player.Track() == nil {
 				toPlay = &track
 			} else {
-				queue.Add(track)
+				queued(track)
 			}
 		},
 		func(playlist lavalink.Playlist) {
 			report(fmt.Sprintf("Loaded playlist `%s` with %d tracks", playlist.Info.Name, len(playlist.Tracks)))
+			res = playResult{Status: "playlist", Playlist: playlist.Info.Name, Count: len(playlist.Tracks)}
 			if player.Track() == nil && len(playlist.Tracks) > 0 {
 				toPlay = &playlist.Tracks[0]
-				queue.Add(playlist.Tracks[1:]...)
+				queued(playlist.Tracks[1:]...)
 			} else {
-				queue.Add(playlist.Tracks...)
+				queued(playlist.Tracks...)
 			}
 		},
 		func(tracks []lavalink.Track) {
 			report("Loaded: `" + tracks[0].Info.Title + "`")
+			res = playResult{Status: "queued", Title: tracks[0].Info.Title}
 			if player.Track() == nil {
 				toPlay = &tracks[0]
 			} else {
-				queue.Add(tracks[0])
+				queued(tracks[0])
 			}
 		},
 		func() {
 			report("Nothing found for: `" + identifier + "`")
-			notFound = true
+			res = playResult{Status: "notfound"}
 		},
 		func(err error) {
 			report("Error while looking up query: `" + err.Error() + "`")
+			res = playResult{Status: "error", Error: err.Error()}
 		},
 	))
 
@@ -1474,25 +1639,29 @@ func (b *Bot) loadAndPlay(guildID, voiceChannelID, identifier, displayName strin
 		// Nothing found, or the track was queued behind the current one.
 		return
 	}
+	track := tagged(*toPlay, by)
 
 	if err := b.s.ChannelVoiceJoinManual(guildID, voiceChannelID, false, true); err != nil {
 		report("Error joining voice channel: " + err.Error())
-		return
+		return playResult{Status: "error", Error: err.Error()}
 	}
 
-	if err := player.Update(context.TODO(), lavalink.WithTrack(*toPlay)); err != nil {
+	if err := player.Update(context.TODO(), lavalink.WithTrack(track)); err != nil {
 		report("Error playing track: " + err.Error())
-		return
+		return playResult{Status: "error", Error: err.Error()}
 	}
 
-	b.sendNowPlaying(guildID, *toPlay)
+	b.sendNowPlaying(guildID, track)
+	if res.Status == "queued" {
+		res = playResult{Status: "playing", Title: track.Info.Title}
+	}
 	return
 }
 
 // playQuery is the non-interaction entry point used by voice commands: resolve
 // the spoken query and play it in voiceChannelID (the channel the ears bot is
 // listening in). Status messages go to announceChannelID (may be empty).
-func (b *Bot) playQuery(guildID, voiceChannelID, query, announceChannelID string) {
+func (b *Bot) playQuery(guildID, voiceChannelID, query, announceChannelID string, by requester) playResult {
 	report := func(m string) {
 		if announceChannelID != "" {
 			_, _ = b.s.ChannelMessageSend(announceChannelID, m)
@@ -1501,20 +1670,20 @@ func (b *Bot) playQuery(guildID, voiceChannelID, query, announceChannelID string
 
 	if LavalinkClient == nil {
 		report("Music is not available right now.")
-		return
+		return playResult{Status: "error", Error: "music unavailable"}
 	}
 	if voiceChannelID == "" {
 		report("You need to be in a voice channel!")
-		return
+		return playResult{Status: "error", Error: "no voice channel"}
 	}
 
 	identifier, err := queryToIdentifier(query)
 	if err != nil {
 		report("Something went wrong: " + err.Error())
-		return
+		return playResult{Status: "error", Error: err.Error()}
 	}
 
-	b.playWithFallback(guildID, voiceChannelID, identifier, "", query, report)
+	return b.playWithFallback(guildID, voiceChannelID, identifier, "", query, by, report)
 }
 
 // resolveIdentifier turns the /play options (a query string or an uploaded

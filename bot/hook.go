@@ -95,7 +95,7 @@ func (b *Bot) onHookMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 	announceChannels.Store(guildID, announce)
 	log.Printf("[hook] play %q for user %s in guild %s channel %s", query, userID, guildID, channelID)
 	reply("▶️ <@" + userID + "> ставлю…")
-	go b.playQuery(guildID, channelID, query, announce)
+	go b.playQuery(guildID, channelID, query, announce, b.userRequester(guildID, userID))
 }
 
 // findUserVoiceAnywhere returns the guild and voice channel the user is in,

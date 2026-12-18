@@ -153,7 +153,7 @@ func (b *Bot) handleVoiceCommand(guildID, voiceChannelID, userID, transcript str
 		}
 		log.Printf("[voice] play %q (user %q)", query, userID)
 		report(fmt.Sprintf("🎤 %sищу `%s`", mention, query))
-		go b.playQuery(guildID, voiceChannelID, query, announceID)
+		go b.playQuery(guildID, voiceChannelID, query, announceID, b.userRequester(guildID, userID))
 
 	case intentSkip:
 		log.Printf("[voice] skip (user %q)", userID)

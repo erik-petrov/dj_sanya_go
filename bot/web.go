@@ -1,23 +1,21 @@
 package bot
 
 import (
-	"context"
 	"crypto/rand"
-	_ "embed"
+	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
-	"time"
 
-	"github.com/disgoorg/disgolink/v3/lavalink"
-	"github.com/disgoorg/snowflake/v2"
+	"github.com/bwmarrin/discordgo"
 )
 
 // Web control panel: a Discord-OAuth-gated browser UI over the bot's existing
@@ -27,17 +25,15 @@ import (
 //
 // ponytail: in-memory sessions, no DB; polling frontend, no websocket.
 
-//go:embed web/index.html
-var webIndex []byte
-
-// Discord's Embedded App SDK (@discord/embedded-app-sdk 2.5.0) bundled into one
-// file, for the panel's Activity mode: inside Discord the page may only load
-// scripts through Discord's proxy, so it can't come from a CDN. Rebuild with
-// `esbuild --bundle --format=esm --minify` over `export { DiscordSDK } from
-// '@discord/embedded-app-sdk'`.
+// The panel's static files: index.html (the whole app), the Inter font, icons,
+// the web manifest, and discord-sdk.js, Discord's Embedded App SDK
+// (@discord/embedded-app-sdk 2.5.0) bundled into one file for the Activity mode:
+// inside Discord the page may only load scripts through Discord's proxy, so it
+// can't come from a CDN. Rebuild it with `esbuild --bundle --format=esm --minify`
+// over `export { DiscordSDK } from '@discord/embedded-app-sdk'`.
 //
-//go:embed web/discord-sdk.js
-var discordSDK []byte
+//go:embed web
+var webFiles embed.FS
 
 var (
 	webBaseURL      string
@@ -48,7 +44,8 @@ var (
 
 type webSession struct {
 	userID   string
-	username string
+	username string          // display name
+	avatar   string          // avatar image URL
 	guilds   map[string]bool // guild IDs the user belongs to (from OAuth)
 }
 
@@ -63,14 +60,12 @@ func (b *Bot) setupWeb() {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", b.webIndex)
+	static, _ := fs.Sub(webFiles, "web")
+	mux.Handle("/", http.FileServerFS(static))
+	mux.HandleFunc("/img", webImage)
 	mux.HandleFunc("/login", b.webLogin)
 	mux.HandleFunc("/callback", b.webCallback)
 	mux.HandleFunc("/logout", b.webLogout)
-	mux.HandleFunc("/discord-sdk.js", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		_, _ = w.Write(discordSDK)
-	})
 	mux.HandleFunc("/api/activity/config", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"client_id": webClientID})
 	})
@@ -84,6 +79,9 @@ func (b *Bot) setupWeb() {
 	mux.HandleFunc("/api/pause", b.webAuth(b.apiPause))
 	mux.HandleFunc("/api/repeat", b.webAuth(b.apiRepeat))
 	mux.HandleFunc("/api/seek", b.webAuth(b.apiSeek))
+	mux.HandleFunc("/api/volume", b.webAuth(b.apiVolume))
+	mux.HandleFunc("/api/queue/", b.webAuth(b.apiQueueEdit))
+	mux.HandleFunc("/api/lyrics", b.webAuth(b.apiLyrics))
 
 	go func() {
 		log.Println("web panel listening on", addr)
@@ -163,15 +161,6 @@ const ownersOnlyMsg = "This panel is limited to the bot's owners."
 
 // ---- pages ----
 
-func (b *Bot) webIndex(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(webIndex)
-}
-
 func (b *Bot) webLogin(w http.ResponseWriter, r *http.Request) {
 	state := randID()
 	http.SetCookie(w, &http.Cookie{Name: "oauth_state", Value: state, Path: "/", MaxAge: 300, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
@@ -209,11 +198,11 @@ func (b *Bot) webCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !webLoginAllowed(user.ID) {
-		http.Error(w, ownersOnlyMsg, http.StatusForbidden)
+		http.Redirect(w, r, "/#owners-only", http.StatusFound) // the page explains
 		return
 	}
 	sid := randID()
-	webSessions.Store(sid, &webSession{userID: user.ID, username: user.Username, guilds: guilds})
+	webSessions.Store(sid, user.session(guilds))
 	http.SetCookie(w, &http.Cookie{Name: "sanya_session", Value: sid, Path: "/", MaxAge: 7 * 24 * 3600, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 	http.Redirect(w, r, "/", http.StatusFound)
 }
@@ -254,15 +243,26 @@ func (b *Bot) activityLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sid := randID()
-	webSessions.Store(sid, &webSession{userID: user.ID, username: user.Username, guilds: guilds})
+	webSessions.Store(sid, user.session(guilds))
 	writeJSON(w, map[string]string{"session": sid, "access_token": token})
 }
 
 // ---- Discord OAuth (hand-rolled) ----
 
 type discordUser struct {
-	ID       string `json:"id"`
-	Username string `json:"username"`
+	ID         string `json:"id"`
+	Username   string `json:"username"`
+	GlobalName string `json:"global_name"`
+	Avatar     string `json:"avatar"`
+}
+
+func (u discordUser) session(guilds map[string]bool) *webSession {
+	name := u.GlobalName
+	if name == "" {
+		name = u.Username
+	}
+	avatar := (&discordgo.User{ID: u.ID, Avatar: u.Avatar}).AvatarURL("64")
+	return &webSession{userID: u.ID, username: name, avatar: avatar, guilds: guilds}
 }
 
 func discordTokenExchange(code, redirectURI string) (string, error) {
@@ -323,146 +323,4 @@ func discordUserAndGuilds(token string) (discordUser, map[string]bool, error) {
 		m[g.ID] = true
 	}
 	return u, m, nil
-}
-
-// ---- API ----
-
-func (b *Bot) apiMe(w http.ResponseWriter, r *http.Request, sess *webSession) {
-	type guildOut struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-	guilds := []guildOut{}
-	for _, g := range b.s.State.Guilds { // only servers the user shares with the bot
-		if sess.guilds[g.ID] {
-			guilds = append(guilds, guildOut{g.ID, g.Name})
-		}
-	}
-	writeJSON(w, map[string]any{"user": sess.username, "guilds": guilds})
-}
-
-func (b *Bot) apiState(w http.ResponseWriter, r *http.Request, sess *webSession) {
-	guildID, ok := guildParam(w, r, sess)
-	if !ok {
-		return
-	}
-	out := map[string]any{"queue": []any{}, "position": 0, "length": 0, "paused": false, "repeat": false, "title": ""}
-	if LavalinkClient != nil {
-		if p := LavalinkClient.ExistingPlayer(snowflake.MustParse(guildID)); p != nil {
-			if t := p.Track(); t != nil {
-				out["title"] = t.Info.Title
-				out["uri"] = trackURI(*t)
-				out["length"] = int64(t.Info.Length)
-				out["position"] = int64(p.Position())
-				out["paused"] = p.Paused()
-			}
-		}
-		out["repeat"] = LavalinkQueues.Get(guildID).Type == QueueTypeRepeatTrack
-		q := []map[string]any{}
-		for _, t := range LavalinkQueues.Get(guildID).List() {
-			q = append(q, map[string]any{"title": t.Info.Title, "uri": trackURI(t)})
-		}
-		out["queue"] = q
-	}
-	writeJSON(w, out)
-}
-
-func (b *Bot) apiPlay(w http.ResponseWriter, r *http.Request, sess *webSession) {
-	guildID, ok := guildParam(w, r, sess)
-	if !ok {
-		return
-	}
-	var body struct {
-		Query string `json:"query"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	query := strings.TrimSpace(body.Query)
-	if query == "" {
-		http.Error(w, "empty query", http.StatusBadRequest)
-		return
-	}
-	vs, err := b.s.State.VoiceState(guildID, sess.userID)
-	if err != nil || vs.ChannelID == "" {
-		http.Error(w, "join a voice channel first", http.StatusConflict)
-		return
-	}
-	go b.playQuery(guildID, vs.ChannelID, query, "")
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (b *Bot) apiSearch(w http.ResponseWriter, r *http.Request, sess *webSession) {
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	if q == "" || LavalinkClient == nil {
-		writeJSON(w, []any{})
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	results, _ := searchTracks(ctx, q)
-	if len(results) > 10 {
-		results = results[:10]
-	}
-	out := make([]map[string]any, 0, len(results))
-	for _, t := range results {
-		out = append(out, map[string]any{"title": t.Info.Title, "uri": trackURI(t), "author": t.Info.Author, "length": int64(t.Info.Length)})
-	}
-	writeJSON(w, out)
-}
-
-func (b *Bot) apiSkip(w http.ResponseWriter, r *http.Request, sess *webSession) {
-	if guildID, ok := guildParam(w, r, sess); ok {
-		_ = b.SkipLavalink(guildID)
-		w.WriteHeader(http.StatusNoContent)
-	}
-}
-
-func (b *Bot) apiStop(w http.ResponseWriter, r *http.Request, sess *webSession) {
-	if guildID, ok := guildParam(w, r, sess); ok {
-		_ = b.StopLavalink(guildID)
-		w.WriteHeader(http.StatusNoContent)
-	}
-}
-
-func (b *Bot) apiRepeat(w http.ResponseWriter, r *http.Request, sess *webSession) {
-	if guildID, ok := guildParam(w, r, sess); ok {
-		writeJSON(w, map[string]any{"repeat": b.ToggleRepeat(guildID)})
-	}
-}
-
-func (b *Bot) apiPause(w http.ResponseWriter, r *http.Request, sess *webSession) {
-	guildID, ok := guildParam(w, r, sess)
-	if !ok {
-		return
-	}
-	var body struct {
-		Paused bool `json:"paused"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	_ = b.PauseLavalink(guildID, body.Paused)
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (b *Bot) apiSeek(w http.ResponseWriter, r *http.Request, sess *webSession) {
-	guildID, ok := guildParam(w, r, sess)
-	if !ok {
-		return
-	}
-	var body struct {
-		Ms int64 `json:"ms"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	p := LavalinkClient.ExistingPlayer(snowflake.MustParse(guildID))
-	if p == nil || p.Track() == nil {
-		http.Error(w, "nothing playing", http.StatusConflict)
-		return
-	}
-	ms := body.Ms
-	if length := int64(p.Track().Info.Length); length > 0 && ms > length {
-		ms = length
-	}
-	if ms < 0 {
-		ms = 0
-	}
-	_ = p.Update(context.TODO(), lavalink.WithPosition(lavalink.Duration(ms)))
-	w.WriteHeader(http.StatusNoContent)
 }

@@ -362,12 +362,12 @@ const reduced=matchMedia('(prefers-reduced-motion: reduce)'),smooth=()=>reduced.
 const node=$('#app');let transient=[],lastFocus=null,dragging=false,pendingPaint=false;
 function surface(){let a=s.cur&&s.cur.art;node.style.setProperty('--ambient',a?'url("'+a+'")':'linear-gradient(135deg,#4c4e5e,#202027)');node.style.setProperty('--position',(dur()?100*s.pos/dur():0)+'%')}
 function paint(keep=false){if(dragging){pendingPaint=true;return}pendingPaint=false;
-let scrolls=['.scroll','.panel','.tiles','.lines','.pop'].map(k=>[k,$(k)?.scrollTop||0,$(k)?.scrollLeft||0]);let active=document.activeElement,action=active?.dataset?.act,nth=action?$$('[data-act]').filter(e=>e.dataset.act===action).indexOf(active):0,typing=active?.matches('.search-field input'),cursor=typing?active.selectionStart:0;
+let scrolls=['.scroll','.panel','.tiles','.lines','.pop'].map(k=>[k,$(k)?.scrollTop||0,$(k)?.scrollLeft||0]);let active=document.activeElement,action=active?.dataset?.act,nth=action?$$('[data-act]').filter(e=>e.dataset.act===action).indexOf(active):0,typing=active?.matches('.search-field input'),sel=typing?[active.selectionStart,active.selectionEnd,active.selectionDirection]:null;
 node.innerHTML=app();surface();if(keep)for(let [k,y,x] of scrolls){let e=$(k);if(e)e.scrollTo(x,y)}
 if(s.pop){$$('.screen>.shell,.screen>.full,.screen>.panel').forEach(e=>e.inert=true);if(!pip&&wide&&s.pop==='menu'){let target=$((s.panel?'.panel ':'')+'.ib[data-act="menu:'+(s.index||0)+'"]'),box=$('.pop-menu');if(target&&box){let r=target.getBoundingClientRect();box.style.left=Math.max(16,r.right-box.offsetWidth)+'px';box.style.top=Math.max(12,Math.min(height-box.offsetHeight-16,r.bottom))+'px';box.style.bottom='auto'}}}
 else if(s.full&&$('.shell')){$('.shell').inert=true}
 if(synced())centerLine(true);
-if(typing&&$('.search-field input')){let input=$('.search-field input');input.focus({preventScroll:true});input.setSelectionRange(cursor,cursor)}else if(keep&&action){let same=$$('[data-act]').filter(e=>e.dataset.act===action);(same[nth]||same[0])?.focus({preventScroll:true})}
+if(typing&&$('.search-field input')){let input=$('.search-field input');input.focus({preventScroll:true});input.setSelectionRange(...sel)}else if(keep&&action){let same=$$('[data-act]').filter(e=>e.dataset.act===action);(same[nth]||same[0])?.focus({preventScroll:true})}
 if(s.pop&&keep&&!node.contains(document.activeElement))$('.pop button')?.focus({preventScroll:true});
 if(transient.length&&$('.toasts'))$('.toasts').insertAdjacentHTML('beforeend',transient.map(v=>v.html).join(''));
 // Surfaces that were already open don't replay their entrance animation.

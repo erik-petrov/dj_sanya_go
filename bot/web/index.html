@@ -362,18 +362,27 @@ const reduced=matchMedia('(prefers-reduced-motion: reduce)'),smooth=()=>reduced.
 const node=$('#app');let transient=[],lastFocus=null,dragging=false,pendingPaint=false;
 function surface(){let a=s.cur&&s.cur.art;node.style.setProperty('--ambient',a?'url("'+a+'")':'linear-gradient(135deg,#4c4e5e,#202027)');node.style.setProperty('--position',(dur()?100*s.pos/dur():0)+'%')}
 function paint(keep=false){if(dragging){pendingPaint=true;return}pendingPaint=false;
-let scrolls=['.scroll','.panel','.tiles','.lines','.pop'].map(k=>[k,$(k)?.scrollTop||0,$(k)?.scrollLeft||0]);let active=document.activeElement,action=active?.dataset?.act,nth=action?$$('[data-act]').filter(e=>e.dataset.act===action).indexOf(active):0,typing=active?.matches('.search-field input'),sel=typing?[active.selectionStart,active.selectionEnd,active.selectionDirection]:null;
+let scrolls=['.scroll','.panel','.tiles','.lines','.pop','.dropdown','.full'].map(k=>[k,$(k)?.scrollTop||0,$(k)?.scrollLeft||0]);let active=document.activeElement,action=active?.dataset?.act,slider=!action&&active?.matches('.range input'),nth=action?$$('[data-act]').filter(e=>e.dataset.act===action).indexOf(active):slider?$$('.range input').indexOf(active):0,typing=active?.matches('.search-field input'),sel=typing?[active.selectionStart,active.selectionEnd,active.selectionDirection]:null;
 node.innerHTML=app();surface();if(keep)for(let [k,y,x] of scrolls){let e=$(k);if(e)e.scrollTo(x,y)}
 if(s.pop){$$('.screen>.shell,.screen>.full,.screen>.panel').forEach(e=>e.inert=true);if(!pip&&wide&&s.pop==='menu'){let target=$((s.panel?'.panel ':'')+'.ib[data-act="menu:'+(s.index||0)+'"]'),box=$('.pop-menu');if(target&&box){let r=target.getBoundingClientRect();box.style.left=Math.max(16,r.right-box.offsetWidth)+'px';box.style.top=Math.max(12,Math.min(height-box.offsetHeight-16,r.bottom))+'px';box.style.bottom='auto'}}}
 else if(s.full&&$('.shell')){$('.shell').inert=true}
 if(synced())centerLine(true);
-if(typing&&$('.search-field input')){let input=$('.search-field input');input.focus({preventScroll:true});input.setSelectionRange(...sel)}else if(keep&&action){let same=$$('[data-act]').filter(e=>e.dataset.act===action);(same[nth]||same[0])?.focus({preventScroll:true})}
+if(typing&&$('.search-field input')){let input=$('.search-field input');input.focus({preventScroll:true});input.setSelectionRange(...sel)}else if(keep&&action){let same=$$('[data-act]').filter(e=>e.dataset.act===action);(same[nth]||same[0])?.focus({preventScroll:true})}else if(slider)$$('.range input')[nth]?.focus({preventScroll:true});
 if(s.pop&&keep&&!node.contains(document.activeElement))$('.pop button')?.focus({preventScroll:true});
 if(transient.length&&$('.toasts'))$('.toasts').insertAdjacentHTML('beforeend',transient.map(v=>v.html).join(''));
 // Surfaces that were already open don't replay their entrance animation.
 if(keep)$$('.full,.panel,.pop').forEach(e=>{if(e.classList.contains('pop')?s.pop===node.dataset.pop:e.classList.contains('full')?node.dataset.full==='true':node.dataset.panel==='true')e.style.animation='none'});
 Object.assign(node.dataset,{pop:s.pop||'',full:!!(s.full&&s.cur),panel:!!s.panel})}
 const redraw=()=>paint(true);
+// Background updates (polls, lyrics, "More by") wait while the user is mid-press,
+// mid-scroll or mid-typing: a repaint swaps the elements under them, which loses
+// the click, drops a slider drag, stops a scroll and breaks phone-keyboard input.
+let held=false,composing=false,quietUntil=0,bgTimer=0;
+const busy=()=>held||composing||performance.now()<quietUntil;
+function bgRedraw(){clearTimeout(bgTimer);if(busy())bgTimer=setTimeout(bgRedraw,150);else redraw()}
+const quiet=ms=>{quietUntil=Math.max(quietUntil,performance.now()+ms)};
+document.addEventListener('scroll',()=>quiet(300),{capture:true,passive:true});
+document.addEventListener('compositionstart',()=>composing=true);document.addEventListener('compositionend',()=>composing=false);
 function centerLine(instant=false){let box=$('.lines'),line=$('.lines .current');if(!line||!box||s.manual&&!instant)return;box.scrollTo({top:line.offsetTop-box.clientHeight/2+line.offsetHeight/2,behavior:instant?'instant':smooth()})}
 function updateTime(){if(!s.cur||s.access)return;let d=dur();if(!d)return;let pct=100*s.pos/d+'%';node.style.setProperty('--position',pct);$$('.elapsed').forEach(el=>el.textContent=time(s.pos));$$('.seek').forEach(el=>{el.style.setProperty('--pct',pct);let r=$('input',el);if(document.activeElement!==r||!dragging){r.value=Math.floor(s.pos);r.setAttribute('aria-valuetext',time(s.pos))}if(dragging)$('output',el).textContent=time(s.pos)});
 if(synced()){let line=$$('.lines button')[currentLine()];if(line&&!line.classList.contains('current')){$('.lines .current')?.classList.remove('current');line.classList.add('current');centerLine()}}}
@@ -426,21 +435,21 @@ let p=(st.position||0)/1000,same=t&&prev&&t.id===prev.id;
 if(!(same&&(now<seekHold||Math.abs(s.pos-p)<.6||(s.paused&&p===0&&s.pos>1))))base={pos:p,at:now};
 if(!same){s.pos=p;trackChanged(prev)}
 changed()}
-function changed(){let key=JSON.stringify([s.available,s.offline,s.cur&&[s.cur.id,s.cur.by&&s.cur.by.name],s.paused,s.repeat,s.volume,s.channel,s.listeners,s.inVoice,s.queue.map(q=>q.id),s.queueTotal,s.queueMs,s.history.map(h=>h.at)]);if(key!==lastKey){lastKey=key;redraw()}}
+function changed(){let key=JSON.stringify([s.available,s.offline,s.cur&&[s.cur.id,s.cur.by&&s.cur.by.name],s.paused,s.repeat,s.volume,s.channel,s.listeners,s.inVoice,s.queue.map(q=>q.id),s.queueTotal,s.queueMs,s.history.map(h=>h.at)]);if(key!==lastKey){lastKey=key;bgRedraw()}}
 function trackChanged(prev){let t=s.cur;
-if(t&&prev&&!reduced.matches){let old=$$('.hero .cover,.player-info .art,.playing>.cover,.picture>.art').map(el=>el.cloneNode(true));lastKey='';changed();node.classList.add('change');$$('.hero .cover,.player-info .art,.playing>.cover,.picture>.art').forEach((el,i)=>{let o=old[i];if(o){o.classList.remove('cover');o.classList.add('previous-cover');el.append(o);setTimeout(()=>o.remove(),610)}});setTimeout(()=>node.classList.remove('change'),630)}
+if(t&&prev&&!reduced.matches&&!busy()){let old=$$('.hero .cover,.player-info .art,.playing>.cover,.picture>.art').map(el=>el.cloneNode(true));lastKey='';changed();node.classList.add('change');$$('.hero .cover,.player-info .art,.playing>.cover,.picture>.art').forEach((el,i)=>{let o=old[i];if(o){o.classList.remove('cover');o.classList.add('previous-cover');el.append(o);setTimeout(()=>o.remove(),610)}});setTimeout(()=>node.classList.remove('change'),630)}
 if(!t){s.full=false;s.lyrics=false}
 s.manual=false;if(s.lyrics)loadLyrics();loadMore();
 announce(t?'Now playing '+t.title+(t.artist?' by '+t.artist:''):'Nothing playing')}
 let lyFor='';
-async function loadLyrics(force=false){let id=s.cur&&s.cur.id;if(!id||(lyFor===id&&!force))return;lyFor=id;s.ly={status:'loading'};redraw();
+async function loadLyrics(force=false){let id=s.cur&&s.cur.id;if(!id||(lyFor===id&&!force))return;lyFor=id;s.ly={status:'loading'};bgRedraw();
 try{let r=await api('/api/lyrics?guild='+s.guild);if(!r.ok)throw 0;let d=await r.json();if(lyFor!==id)return;s.ly=d.synced&&d.synced.length?{status:'synced',lines:d.synced}:d.plain?{status:'plain',plain:d.plain}:{status:'empty'}}
 catch(e){if(lyFor!==id||e==='unauth')return;s.ly={status:'error'};lyFor=''}
-s.manual=false;redraw()}
+s.manual=false;bgRedraw()}
 let moreFor='';
 async function loadMore(){let a=s.cur&&s.cur.artist||'';if(a===moreFor)return;moreFor=a;s.more=[];if(!a)return;
 try{let list=await (await api('/api/search?q='+encodeURIComponent(a))).json(),k=a.toLowerCase();if(moreFor!==a)return;
-s.more=list.filter(m=>m.id!==(s.cur&&s.cur.id)&&m.artist&&(m.artist.toLowerCase().includes(k)||k.includes(m.artist.toLowerCase()))).slice(0,10);redraw()}catch{}}
+s.more=list.filter(m=>m.id!==(s.cur&&s.cur.id)&&m.artist&&(m.artist.toLowerCase().includes(k)||k.includes(m.artist.toLowerCase()))).slice(0,10);bgRedraw()}catch{}}
 let searchCtl,searchTimer;
 function runSearch(){let q=s.q.trim();searchCtl?.abort();if(!q||isLink(q)){s.search='';s.results=[];return}
 let my=searchCtl=new AbortController();
@@ -515,7 +524,7 @@ if(s.drop&&!e.target.closest('.search-field,.dropdown')&&!el){s.drop=false;redra
 if(el)handle(el.dataset.act,el)});
 let volTimer;
 document.addEventListener('input',e=>{let input=e.target;
-if(input.matches('.search-field input')){s.q=input.value;s.search=s.q.trim()&&!isLink(s.q.trim())?'loading':'';s.drop=wide&&s.page!=='search';clearTimeout(searchTimer);searchTimer=setTimeout(runSearch,300);refreshSearch();return}
+if(input.matches('.search-field input')){quiet(1500);s.q=input.value;s.search=s.q.trim()&&!isLink(s.q.trim())?'loading':'';s.drop=wide&&s.page!=='search';clearTimeout(searchTimer);searchTimer=setTimeout(runSearch,300);refreshSearch();return}
 if(input.type==='range'){if(!usable())return;let vol=input.closest('.vol'),v=+input.value;
 if(vol){s.volume=v;volHold=performance.now()+2000;$$('.volume strong').forEach(e=>e.textContent=v+'%');$$('.vol').forEach(e=>{e.style.setProperty('--pct',v/1.5+'%');$('input',e).value=v;$('input',e).setAttribute('aria-valuetext',v+' percent');$('output',e).textContent=v+'%'});clearTimeout(volTimer);volTimer=setTimeout(()=>{volHold=performance.now()+2000;control('/api/volume',{volume:v})},150)}
 else{s.pos=v;base={pos:v,at:performance.now()};updateTime()}}});
@@ -523,11 +532,11 @@ document.addEventListener('change',e=>{if(e.target.closest('.seek'))seekTo(+e.ta
 function manual(){if(!synced())return;s.manual=true;$('.sync')?.classList.add('shown')}
 document.addEventListener('wheel',e=>{if(e.target.closest('.lines'))manual()},{passive:true});
 let swipe;
-document.addEventListener('pointerdown',e=>{let target=e.target;if(target.closest('.seek'))dragging=true;if(target.closest('.lines')){swipe={x:e.clientX,y:e.clientY,lines:true};return}let box=target.closest('.toast,.pop-head,.grip,.full-head')?.closest('.toast,.pop,.full');if(box&&!target.closest('.ib,.channel')&&!wide){swipe={x:e.clientX,y:e.clientY,box,toast:box.matches('.toast')};box.setPointerCapture(e.pointerId)}});
-document.addEventListener('pointermove',e=>{if(swipe){let {box,x,y,toast,lines}=swipe;if(lines){if(Math.abs(e.clientY-y)>5)manual();return}let delta=toast?e.clientX-x:Math.max(0,e.clientY-y);if(!reduced.matches)box.style.transform='translate'+(toast?'X':'Y')+'('+delta+'px)';return}
+document.addEventListener('pointerdown',e=>{let target=e.target;held=true;if(target.closest('.seek'))dragging=true;if(target.closest('.lines')){swipe={x:e.clientX,y:e.clientY,lines:true};return}let box=target.closest('.toast,.pop-head,.grip,.full-head')?.closest('.toast,.pop,.full');if(box&&!target.closest('.ib,.channel')&&!wide){swipe={x:e.clientX,y:e.clientY,box,toast:box.matches('.toast')};box.setPointerCapture(e.pointerId)}});
+document.addEventListener('pointermove',e=>{if(held&&!e.buttons)return release(e);if(swipe){let {box,x,y,toast,lines}=swipe;if(lines){if(Math.abs(e.clientY-y)>5)manual();return}let delta=toast?e.clientX-x:Math.max(0,e.clientY-y);if(!reduced.matches)box.style.transform='translate'+(toast?'X':'Y')+'('+delta+'px)';return}
 let k=e.target.closest('.range');if(!k||dragging)return;let r=k.getBoundingClientRect(),p=Math.min(1,Math.max(0,(e.clientX-r.left)/r.width));k.style.setProperty('--at',p*100+'%');$('output',k).textContent=k.matches('.vol')?Math.round(p*150)+'%':time(p*+($('input',k).max))});
-function release(e){if(dragging){dragging=false;if(pendingPaint)setTimeout(redraw)}$$('.range').forEach(el=>el.style.removeProperty('--at'));if(!swipe)return;let {box,x,y,toast}=swipe;swipe=null;if(!box)return;box.style.transform='';if((toast?Math.abs(e.clientX-x):e.clientY-y)>74)handle(toast?'remove-toast':s.pop?'dismiss':'collapse',box)}
-document.addEventListener('pointerup',release);document.addEventListener('pointercancel',release);
+function release(e){held=false;if(dragging){dragging=false;if(pendingPaint)setTimeout(redraw)}$$('.range').forEach(el=>el.style.removeProperty('--at'));if(!swipe)return;let {box,x,y,toast}=swipe;swipe=null;if(!box)return;box.style.transform='';if((toast?Math.abs(e.clientX-x):e.clientY-y)>74)handle(toast?'remove-toast':s.pop?'dismiss':'collapse',box)}
+document.addEventListener('pointerup',release);document.addEventListener('pointercancel',release);window.addEventListener('blur',()=>{if(!held)return;if(swipe?.box)swipe.box.style.transform='';swipe=null;release()});
 document.addEventListener('keydown',e=>{let key=e.key.toLowerCase();if(s.access)return;
 if(key==='escape'){if(s.pop)dismiss();else if(s.panel)handle('close-panel');else if(s.drop){s.drop=false;redraw();document.activeElement?.blur()}else if(s.full)handle('collapse');return}
 if(s.pop&&e.key==='Tab'){let a=$$('.pop button:not(:disabled),.pop input');if(e.shiftKey&&e.target===a[0]||!e.shiftKey&&e.target===a.at(-1)){e.preventDefault();a[e.shiftKey?a.length-1:0].focus()}return}
